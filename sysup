@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+
+import subprocess
+import requests
+import typer
+import os
+from pathlib import Path
+
+from rich.console import Console
+from rich.table import Table
+from rich.progress import Progress, SpinnerColumn, TextColumn
+
+app = typer.Typer()
+console = Console()
+
+
+def run(cmd):
+    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+# -----------------------
+# UPDATE CHECK FUNCTIONS
+# -----------------------
+
+def check_pacman():
+    out = run("pacman -Qu")
+    return out.splitlines() if out else []
+
+
+def check_aur():
+    out = run("yay -Qua")
+    return out.splitlines() if out else []
+
+
+def check_flatpak():
+    out = run("flatpak remote-ls --updates")
+    return out.splitlines() if out else []
+
+
+def check_go():
+    try:
+        installed = run("go version").split()[2]
+    except:
+        installed = "not installed"
+
+    try:
+        latest = requests.get("https://go.dev/VERSION?m=text", timeout=5).text.strip()
+    except:
+        latest = "unknown"
+
+    return installed, latest
+
+
+# -----------------------
+# COMMANDS
+# -----------------------
+
+@app.command()
+def check():
+    """Check for system updates"""
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[bold cyan]Checking system updates..."),
+        transient=True,
+    ) as progress:
+        progress.add_task("check", total=None)
+
+        pacman_updates = check_pacman()
+        aur_updates = check_aur()
+        flatpak_updates = check_flatpak()
+        go_installed, go_latest = check_go()
+
+    table = Table(title="System Updates")
+
+    table.add_column("Component")
+    table.add_column("Status")
+
+    table.add_row("Pacman", f"{len(pacman_updates)} updates")
+    table.add_row("AUR (yay)", f"{len(aur_updates)} updates")
+    table.add_row("Flatpak", f"{len(flatpak_updates)} updates")
+
+    if go_installed != go_latest:
+        table.add_row("Go", f"[yellow]{go_installed} → {go_latest}[/yellow]")
+    else:
+        table.add_row("Go", "[green]Up to date[/green]")
+
+    console.print(table)
+
+
+@app.command()
+def update():
+    """Update system packages and Flatpak apps"""
+
+    console.print("[bold green]Updating system packages...[/bold green]\n")
+    subprocess.run("yay -Syu", shell=True)
+
+    console.print("\n[bold green]Updating Flatpak apps...[/bold green]\n")
+    subprocess.run("flatpak update -y", shell=True)
+
+
+@app.command()
+def repos():
+    """List Git repositories and their status"""
+
+    home = Path.home()
+    repos = []
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[bold cyan]Scanning for Git repositories..."),
+        transient=True,
+    ) as progress:
+
+        progress.add_task("scan", total=None)
+
+        for git_dir in home.rglob(".git"):
+            repo_path = git_dir.parent
+
+            try:
+                status = run(f"git -C '{repo_path}' status --porcelain")
+                if status:
+                    state = "[yellow]Modified[/yellow]"
+                else:
+                    state = "[green]Clean[/green]"
+            except:
+                state = "[red]Error[/red]"
+
+            repos.append((str(repo_path), state))
+
+    table = Table(title="Git Repositories")
+
+    table.add_column("Repository")
+    table.add_column("Status")
+
+    for repo, state in repos:
+        table.add_row(repo, state)
+
+    console.print(table)
+
+
+if __name__ == "__main__":
+    app()
